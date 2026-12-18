@@ -1,135 +1,119 @@
-# tanuki
-Self-hosted OPDS manga server
+# Pulp
+
+A lightweight OPDS server for manga.
 
 ## FAQ
 
 **Q: What features does it have?**
 
-- OPDS API
-- Multiple user accounts
+- OPDS API.
 - Support for:
-  - `.zip` and `.cbz` archives
-  - `.jpeg`, `.png`, `.webp`, `.tiff` and `.bmp` images
-- Nested folders in library
+  - `.zip`, `.cbz`, `.rar`, and `.cbr` archives.
+  - `.jpeg`, `.png`, `.webp`, `.tiff` and `.bmp` images.
+- Nested folders in library.
+- Lightweight memory footprint, optimised for a single user.
 
 **Q: What's the OPDS support like?**
 
-- The route for the OPDS catalog is `/opds/v1.2/catalog`
+- The route for the OPDS catalog is `/opds/v1.2/series`
 - This is the current [OPDS](https://specs.opds.io/) 1.2 feature support:
-    - [x] Basic Auth
-    - [x] Catalog feed
-    - [x] Downloading of archives
-    - [x] Getting cover/thumbnail of entries
-    - [x] Searching (via OpenSearch)
-    - [x] Page streaming
+    - [x] Catalog feed.
+    - [x] Downloading of archive files.
+    - [x] Getting thumbnail of publications.
+    - [x] Searching (via OpenSearch).
+    - [x] Page streaming.
 
-**Q: Does it have a CLI?**
+**Q: How do I start Pulp locally?**
 
-Yes.
+From the repository root, run:
 
 ```console
-$ tanuki -help
-Usage of tanuki:
+> make build
+
+> ./bin/pulpd -help
+Usage of ./bin/pulpd:
   -config string
-        Path to config.json file. Leave blank to use the default config
-
-$ tanukictl -help
-Usage: tanukictl [options] [command] args
-
-Options:
-  -host string
-        Host address of tanuki (default "0.0.0.0")
-  -port string
-        Port tanuki's RPC handler is listening on (default "9001")
-
-Commands:
-  scan                                  Scan the library
-  dump                                  Dump the store's state
-  user add <name>                       Add a new user with the password provided via stdin
-  user delete <name>                    Delete an existing user
-  user edit name <old-name> <new-name>  Change a user's name
-  user edit pass <name>                 Change a user's password provided via stdin
-
-  $ tanukictl -port 5000 scan
-  $ tanukictl -port 5000 dump
-    // Scan the library, then dump the store's contents
-    // We connect to a tanuki instance listening on a
-    // standard host but a non-standard port (5000)
-
-  $ tanukictl user edit name old-name new-name
-  $ echo "new-password" | tanukictl user edit pass new-name
-    // Edit a user's name, then their password
+        path to the TOML configuration file
 ```
 
-**Q: What does the config file look like?**
-
-This is TOML-encoded.
+You may want to configure Pulp, you can do this via a TOML config:
 
 ```toml
-host = '0.0.0.0'
-http_port = 8001
-rpc_port = 9001
-data_path = './data'
-library_path = './library'
-scan_interval = '1h0m0s'
-log_level = 'DEBUG' # One of DEBUG, INFO, WARN, ERROR
+host = "127.0.0.1"
+port = 8001
+db_path = "./index.db"
+library_path = "./library"
+suwayomi_path = ""
+log_level = "INFO" # One of DEBUG, INFO, WARN, ERROR
 ```
 
-**Q: Where's my username and password?**
+**Q: How should I organise my manga?**
 
-The default username and password are logged to `STDERR` 
-on the initialisation of the store.
+Give each series its own folder directly under `library_path`. Pulp uses
+the folder name as the series title and scans its subfolders for archives.
 
-To change the password, run `echo "new-password" | tanukictl user edit pass name`. 
-This works assuming that you are using the default configuration.
-
-**Q: I'm not using the default config, how do I connect to the server?**
-
-You can manually specify the host and port that the tanuki RPC
-handler has bound to, via `-host` and `-port`.
-
-**Q: Do you support standalone files?**
-
-No, if you want to add an entry to the library it must exist
-within its own folder.
-
-**Q: Should I expose the RPC port?**
-
-No! It is not protected by any authentication mechanisms.
-
-**Q: Can I run this using Docker?**
-
-Yes, look at the following `compose.yaml` file.
-
-Notice that for this setup to work, you must create the config
-file before the container is created, otherwise Docker attempts
-to create it as a directory.
-
-```yaml
----
-services:
-  tanuki:
-    image: ghcr.io/fiwippi/tanuki:latest
-    command: -config /config.toml
-    ports:
-      - "8001:8001"
-    volumes:
-      - ./config.toml:/config.toml
-      - ./library/:/library
-      - ./data:/data
+```text
+library/
+├── Series A/
+│   ├── Chapter 001.cbz
+│   └── Chapter 002.cbz
+└── Series B/
+    └── Volume 01/
+        └── Chapter 001.cbr
 ```
 
-**Q: How can I run RPC commands with Docker?**
+**Q: Suwayomi...? NixOS?**
 
-First attach to the container.
+Voilà!
 
-```console
-$ docker exec -it tanuki /bin/sh
-```
+```nix
+{
+  # Pulp needs read and write access to Suwayomi's
+  # downloads to create hard links.
+  users.groups.media = {};
 
-Now you can run commands as you please.
+  services.suwayomi-server = {
+    enable = true;
+    group = "media";
+    settings.server = {
+      downloadsPath = "/var/lib/pulp/downloads";
 
-```console
-$ tanukictl scan
-Scan complete in 2ms
+      # Download archives instead of loose images.
+      downloadAsCbz = true;
+
+      # Check for updates regardless of reading progress.
+      excludeNotStarted = false;
+      excludeUnreadChapters = false;
+
+      # Download new chapters regardless of reading progress.
+      autoDownloadNewChapters = true;
+      excludeEntryWithUnreadChapters = false;
+    };
+  };
+
+  # Allow newly downloaded chapters to be group-writable.
+  systemd.services.suwayomi-server.serviceConfig.UMask = "0002";
+
+  services.pulp = {
+    enable = true;
+    group = "media";
+    settings = {
+      db_path = "/var/lib/pulp/state/index.db";
+      library_path = "/var/lib/pulp/library";
+
+      # Suwayomi creates a mangas/ directory under downloadsPath.
+      suwayomi_path = "/var/lib/pulp/downloads/mangas";
+      log_level = "INFO";
+    };
+  };
+
+  # Downloads and library must share a filesystem for hard links
+  # to work. Pulp manages its own library and state directories.
+  systemd.tmpfiles.rules = [
+    # Allow both services to traverse the parent directory.
+    "d /var/lib/pulp           0710 root     media -"
+    # Inherit the media group for new files and directories.
+    "d /var/lib/pulp/downloads 2775 suwayomi media -"
+  ];
+}
 ```
